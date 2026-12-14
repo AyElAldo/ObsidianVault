@@ -69,6 +69,9 @@ El merge de `localStorage` (`loadData()`) solo **agrega** tools nuevas por `name
 **Ya al nivel esperado:**
 - [x] Dnscat2 (c2)
 - [x] Chisel (actions)
+- [x] Kerbrute (exploit) — enriquecido 2026-12-08: 4 modos (userenum/passwordspray/bruteuser/bruteforce) + mecanismo de pre-autenticacion
+- [x] Responder (exploit) — enriquecido 2026-12-13: flags -I/-w/-f, ubicacion/formato de logs, crackeo NetNTLMv2
+- [x] Inveigh (nueva, exploit) — anadida 2026-12-13: Invoke-Inveigh (PowerShell, requisito elevado, puerto 445) + InveighZero (Inveigh.exe, C#)
 
 **recon — completo (2026-11-25):**
 - [x] Nmap (ya estaba al nivel, sin cambios)
@@ -117,7 +120,6 @@ El merge de `localStorage` (`loadData()`) solo **agrega** tools nuevas por `name
 - [ ] SQL Injection (fundamentos)
 - [ ] Cross-Site Scripting (XSS)
 - [ ] Clickjacking (PoC)
-- [ ] Kerbrute
 
 **Pendientes — install:**
 - [ ] Web Shell (acceso via navegador)
