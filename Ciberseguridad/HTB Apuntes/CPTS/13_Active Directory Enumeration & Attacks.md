@@ -570,3 +570,4 @@ PORT     STATE SERVICE
 rpcclient -U "" -N 172.16.5.5
 rpcclient $> getdompwinfo
 ```
+# Password Spraying - Making a Target User List
