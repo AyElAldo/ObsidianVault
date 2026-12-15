@@ -346,3 +346,227 @@ Invoke-Inveigh Y -NBNS Y -ConsoleOutput Y -FileOutput Y -LLMNR Y -SMB Y
 ESC to interactive console within the tool (depend on the tool version)
 Get-Inveigh -NTLMv2
 ```
+# Enumerating & Retrieving Password Policies
+## Enumerating the Password Policy - from Linux - Credentialed
+
+As stated in the previous section, we can pull the domain password policy in several ways, depending on how the domain is configured and whether or not we have valid domain credentials. With valid domain credentials, the password policy can also be obtained remotely using tools such as [CrackMapExec](https://github.com/byt3bl33d3r/CrackMapExec) or `rpcclient`.
+
+```shell
+crackmapexec smb 172.16.5.5 -u avazquez -p Password123 --pass-pol
+```
+## Enumerating the Password Policy - from Linux - SMB NULL Sessions
+
+Without credentials, we may be able to obtain the password policy via an SMB NULL session or LDAP anonymous bind. The first is via an SMB NULL session. SMB NULL sessions allow an unauthenticated attacker to retrieve information from the domain, such as a complete listing of users, groups, computers, user account attributes, and the domain password policy. SMB NULL session misconfigurations are often the result of legacy Domain Controllers being upgraded in place, ultimately bringing along insecure configurations, which existed by default in older versions of Windows Server.
+
+When creating a domain in earlier versions of Windows Server, anonymous access was granted to certain shares, which allowed for domain enumeration. An SMB NULL session can be enumerated easily. For enumeration, we can use tools such as `enum4linux`, `CrackMapExec`, `rpcclient`, etc.
+
+We can use [rpcclient](https://www.samba.org/samba/docs/current/man-html/rpcclient.1.html) to check a Domain Controller for SMB NULL session access.
+
+Once connected, we can issue an RPC command such as `querydominfo` to obtain information about the domain and confirm NULL session access.
+#### Obtaining the Password Policy using rpcclient
+
+```shell
+rpcclient $> querydominfo
+Domain:             INLANEFREIGHT
+Server:             
+Comment:            
+Total Users:        3650
+Total Groups:       0
+Total Aliases:      37
+Sequence No:        1
+Force Logoff:       -1
+Domain Server State: 0x1
+Server Role:        ROLE_DOMAIN_PDC
+Unknown 3:          0x1
+
+rpcclient $> getdompwinfo
+min_password_length: 8
+password_properties:  0x00000001
+    DOMAIN_PASSWORD_COMPLEX
+```
+
+#### Using enum4linux
+
+Let's try this using [enum4linux](https://labs.portcullis.co.uk/tools/enum4linux). `enum4linux` is a tool built around the [Samba suite of tools](https://www.samba.org/samba/docs/current/man-html/samba.7.html) `nmblookup`, `net`, `rpcclient` and `smbclient` to use for enumeration of windows hosts and domains. It can be found pre-installed on many different penetration testing distros, including Parrot Security Linux. Below we have an example output displaying information that can be provided by `enum4linux`. Here are some common enumeration tools and the ports they use:
+
+| Tool      | Ports                                             |
+| --------- | ------------------------------------------------- |
+| nmblookup | 137/UDP                                           |
+| nbtstat   | 137/UDP                                           |
+| net       | 139/TCP, 135/TCP, TCP and UDP 135 and 49152-65535 |
+| rpcclient | 135/TCP                                           |
+| smbclient | 445/TCP                                           |
+```shell
+enum4linux -P 172.16.5.5
+```
+
+The tool [enum4linux-ng](https://github.com/cddmp/enum4linux-ng) is a rewrite of `enum4linux` in Python, but has additional features such as the ability to export data as YAML or JSON files which can later be used to process the data further or feed it to other tools. It also supports colored output, among other features
+#### Using enum4linux-ng
+
+The tool [enum4linux-ng](https://github.com/cddmp/enum4linux-ng) is a rewrite of `enum4linux` in Python, but has additional features such as the ability to export data as YAML or JSON files which can later be used to process the data further or feed it to other tools. It also supports colored output, among other features
+
+```shell
+enum4linux-ng -P 172.16.5.5 -oA ilfreight
+```
+
+Enum4linux-ng provided us with a bit clearer output and handy JSON and YAML output using the `-oA` flag.
+#### Displaying the contents of ilfreight.json
+
+```shell
+cat ilfreight.json
+---
+{
+    "target": {
+        "host": "172.16.5.5",
+        "workgroup": ""
+    },
+    "credentials": {
+        "user": "",
+        "password": "",
+        "random_user": "yxditqpc"
+    },
+    "services": {
+        "SMB": {
+            "port": 445,
+            "accessible": true
+        },
+        "SMB over NetBIOS": {
+            "port": 139,
+            "accessible": true
+        }
+    },
+    "smb_dialects": {
+        "SMB 1.0": false,
+        "SMB 2.02": true,
+        "SMB 2.1": true,
+        "SMB 3.0": true,
+        "SMB1 only": false,
+        "Preferred dialect": "SMB 3.0",
+        "SMB signing required": true
+    },
+    "sessions_possible": true,
+    "null_session_possible": true,
+
+<SNIP>
+```
+## Enumerating Null Session - from Windows
+
+It is less common to do this type of null session attack from Windows, but we could use the command `net use \\host\ipc$ "" /u:""` to establish a null session from a windows machine and confirm if we can perform more of this type of attack.
+#### Establish a null session from windows
+
+```cmd
+net use \\DC01\ipc$ "" /u:"" 
+
+The command completed successfully.
+```
+
+We can also use a username/password combination to attempt to connect. Let's see some common errors when trying to authenticate:
+#### Error: Account is Disabled
+
+```cmd
+net use \\DC01\ipc$ "" /u:guest 
+
+System error 1331 has occurred. 
+This user can't sign in because this account is currently disabled.
+```
+#### Error: Password is Incorrect
+#### Error: Account is locked out (Password Policy)
+## Enumerating the Password Policy - from Linux - LDAP Anonymous Bind
+
+With an LDAP anonymous bind, we can use LDAP-specific enumeration tools such as `windapsearch.py`, `ldapsearch`, `ad-ldapdomaindump.py`, etc., to pull the password policy. With [ldapsearch](https://linux.die.net/man/1/ldapsearch), it can be a bit cumbersome but doable. One example command to get the password policy is as follows:
+
+```shell
+ldapsearch -h 172.16.5.5 -x -b "DC=INLANEFREIGHT,DC=LOCAL" -s sub "*" | grep -m 1 -B 10 pwdHistoryLength
+--- # -H instead of -h
+ldapsearch -H 172.16.5.5 -x -b "DC=INLANEFREIGHT,DC=LOCAL" -s sub "*" | grep -m 1 -B 10 pwdHistoryLength
+```
+## Enumerating the Password Policy - from Windows
+
+If we can authenticate to the domain from a Windows host, we can use built-in Windows binaries such as `net.exe` to retrieve the password policy. We can also use various tools such as PowerView, CrackMapExec ported to Windows, SharpMapExec, SharpView, etc.
+
+Using built-in commands is helpful if we land on a Windows system and cannot transfer tools to it, or we are positioned on a Windows system by the client, but have no way of getting tools onto it. One example using the built-in net.exe binary is:
+#### Using net.exe
+
+```cmd
+net accounts
+
+Force user logoff how long after time expires?:    Never
+Minimum password age (days):                        1
+Maximum password age (days):                        Unlimited
+Minimum password length:                            8
+Length of password history maintained:              24
+Lockout threshold:                                   5
+Lockout duration (minutes):                          30
+Lockout observation window (minutes):                30
+Computer role:                                       SERVER
+The command completed successfully.
+```
+
+Here we can glean the following information:
+
+- Passwords never expire (Maximum password age set to Unlimited)
+- The minimum password length is 8 so weak passwords are likely in use
+- The lockout threshold is 5 wrong passwords
+- Accounts remained locked out for 30 minutes
+#### Using PowerView
+
+```powershell
+import-module .\PowerView.ps1
+Get-DomainPolicy
+---
+PasswordHistorySize=24; LockoutBadCount=5; ResetLockoutCount=30; LockoutDuration=30; RequireLogonToChangePassword=0; ForceLogoffWhenHourExpire=0; ClearTextPassword=0; LSAAnonymousNameLookup=0}
+KerberosPolicy : @{MaxTicketAge=10; MaxRenewAge=7; MaxServiceAge=600; MaxClockSkew=5; TicketValidateClient=1}
+Version        : @{signature="$CHICAGO$"; Revision=1}
+RegistryValues : @{MACHINE\System\CurrentControlSet\Control\Lsa\NoLMHash=System.Object[]}
+Path           : \\INLANEFREIGHT.LOCAL\sysvol\INLANEFREIGHT.LOCAL\Policies\{31B2F340-016D-11D2-945F-00C04FB984F9}\MACHINE\Microsoft\Windows NT\SecEdit\GptTmpl.inf
+GPOName        : {31B2F340-016D-11D2-945F-00C04FB984F9}
+GPODisplayName : Default Domain Policy
+```
+
+PowerView gave us the same output as our `net accounts` command, just in a different format but also revealed that password complexity is enabled (`PasswordComplexity=1`).
+
+The default password policy when a new domain is created is as follows, and there have been plenty of organizations that never changed this policy:
+
+| Policy                                      | Default Value |
+| ------------------------------------------- | ------------- |
+| Enforce password history                    | 24 days       |
+| Maximum password age                        | 42 days       |
+| Minimum password age                        | 1 day         |
+| Minimum password length                     | 7             |
+| Password must meet complexity requirements  | Enabled       |
+| Store passwords using reversible encryption | Disabled      |
+| Account lockout duration                    | Not set       |
+| Account lockout threshold                   | 0             |
+| Reset account lockout counter after         | Not set       |
+## Exercise
+
+```shell
+# SSH TO PIVOT
+# It has already installed nmap and rpcclient
+
+for i in {1..254} ;do (ping -c 1 172.16.5.$i | grep "bytes from" &) ;done # We discover 172.16.5.5
+---- 
+nmap 172.16.5.5
+----
+Starting Nmap 7.92 ( https://nmap.org ) at 2026-12-14 20:53 EST
+Nmap scan report for inlanefreight.local (172.16.5.5)
+Host is up (0.046s latency).
+Not shown: 988 closed tcp ports (conn-refused)
+PORT     STATE SERVICE
+53/tcp   open  domain
+88/tcp   open  kerberos-sec
+135/tcp  open  msrpc
+139/tcp  open  netbios-ssn
+389/tcp  open  ldap
+445/tcp  open  microsoft-ds
+464/tcp  open  kpasswd5
+593/tcp  open  http-rpc-epmap
+636/tcp  open  ldapssl
+3268/tcp open  globalcatLDAP
+3269/tcp open  globalcatLDAPssl
+3389/tcp open  ms-wbt-server
+---
+
+rpcclient -U "" -N 172.16.5.5
+rpcclient $> getdompwinfo
+```
