@@ -981,3 +981,136 @@ We can use the `Get-LAPSComputers` function to search for computers that have LA
 ```
 
 # Credentialed Enumeration - from Linux
+
+## CrackMapExec
+
+[CrackMapExec](https://github.com/byt3bl33d3r/CrackMapExec) (CME, now NetExec) is a powerful toolset to help with assessing AD environments. It utilizes packages from the Impacket and PowerSploit toolkits to perform its functions.
+#### CME Options (SMB)
+
+```shell
+crackmapexec smb -h
+```
+
+CME offers a help menu for each protocol (i.e., `crackmapexec winrm -h`, etc.). Be sure to review the entire help menu and all possible options. For now, the flags we are interested in are:
+
+- -u Username `The user whose credentials we will use to authenticate`
+- -p Password `User's password`
+- Target (IP or FQDN) `Target host to enumerate` (in our case, the Domain Controller)
+- --users `Specifies to enumerate Domain Users`
+- --groups `Specifies to enumerate domain groups`
+- --loggedon-users `Attempts to enumerate what users are logged on to a target, if any`
+#### CME - Domain User Enumeration
+
+We start by pointing CME at the Domain Controller and using the credentials for the `forend` user to retrieve a list of all domain users. Notice when it provides us the user information, it includes data points such as the [badPwdCount](https://docs.microsoft.com/en-us/windows/win32/adschema/a-badpwdcount) attribute. This is helpful when performing actions like targeted password spraying. We could build a target user list filtering out any users with their `badPwdCount` attribute above 0 to be extra careful not to lock any accounts out.
+
+```shell
+sudo crackmapexec smb 172.16.5.5 -u forend -p Klmcargo2 --users
+---
+SMB 172.16.5.5 445 ACADEMY-EA-DC01 [*] Windows 10.0 Build 17763 x64 (name:ACADEMY-EA-DC01) (domain:INLANEFREIGHT.LOCAL) (signing:True) (SMBv1:False)
+
+SMB 172.16.5.5 445 ACADEMY-EA-DC01 [+] INLANEFREIGHT.LOCAL\forend:Klmcargo2
+
+SMB 172.16.5.5 445 ACADEMY-EA-DC01 [+] Enumerated domain user(s)
+
+SMB 172.16.5.5 445 ACADEMY-EA-DC01 INLANEFREIGHT.LOCAL\administrator badpwdcount: 0 baddpwdtime: 2022-03-29 12:29:14.476567
+
+SMB 172.16.5.5 445 ACADEMY-EA-DC01 INLANEFREIGHT.LOCAL\guest badpwdcount: 0 baddpwdtime: 1600-12-31 19:03:58
+
+SMB 172.16.5.5 445 ACADEMY-EA-DC01 INLANEFREIGHT.LOCAL\lab_adm badpwdcount: 0 baddpwdtime: 2022-04-09 23:04:58.611828
+
+SMB 172.16.5.5 445 ACADEMY-EA-DC01 INLANEFREIGHT.LOCAL\krbtgt badpwdcount: 0 baddpwdtime: 1600-12-31 19:03:58
+```
+
+We can also obtain a complete listing of domain groups. We should save all of our output to files to easily access it again later for reporting or use with other tools.
+#### CME - Domain Group Enumeration
+
+```shell
+sudo crackmapexec smb 172.16.5.5 -u forend -p Klmcargo2 --groups
+---
+SMB 172.16.5.5 445 ACADEMY-EA-DC01 [*] Windows 10.0 Build 17763 x64 (name:ACADEMY-EA-DC01) (domain:INLANEFREIGHT.LOCAL) (signing:True) (SMBv1:False)
+
+SMB 172.16.5.5 445 ACADEMY-EA-DC01 [+] INLANEFREIGHT.LOCAL\forend:Klmcargo2
+
+SMB 172.16.5.5 445 ACADEMY-EA-DC01 [+] Enumerated domain group(s)
+
+SMB 172.16.5.5 445 ACADEMY-EA-DC01 Administrators membercount: 3
+
+SMB 172.16.5.5 445 ACADEMY-EA-DC01 Users membercount: 4
+
+SMB 172.16.5.5 445 ACADEMY-EA-DC01 Guests membercount: 2
+
+SMB 172.16.5.5 445 ACADEMY-EA-DC01 Print Operators membercount: 0
+
+SMB 172.16.5.5 445 ACADEMY-EA-DC01 Backup Operators membercount: 1
+
+SMB 172.16.5.5 445 ACADEMY-EA-DC01 Replicator
+```
+The above snippet lists the groups within the domain and the number of users in each. The output also shows the built-in groups on the Domain Controller, such as `Backup Operators`. We can begin to note down groups of interest. Take note of key groups like `Administrators`, `Domain Admins`, `Executives`, any groups that may contain privileged IT admins, etc. These groups will likely contain users with elevated privileges worth targeting during our assessment.
+#### CME - Logged On Users
+
+We can also use CME to target other hosts. Let's check out what appears to be a file server to see what users are logged in currently.
+
+```shell
+sudo crackmapexec smb 172.16.5.130 -u forend -p Klmcargo2 --loggedon-users
+```
+
+We see that many users are logged into this server which is very interesting. We can also see that our user `forend` is a local admin because `(Pwn3d!)` appears after the tool successfully authenticates to the target host. A host like this may be used as a jump host or similar by administrative users. We can see that the user `svc_qualys` is logged in, who we will later identify as a domain admin. It could be an easy win if we can steal this user's credentials from memory or impersonate them.
+#### CME Share Searching
+
+We can use the `--shares` flag to enumerate available shares on the remote host and the level of access our user account has to each share (READ or WRITE access). Let's run this against the INLANEFREIGHT.LOCAL Domain Controller.
+#### Share Enumeration - Domain Controller
+
+```shell
+sudo crackmapexec smb 172.16.5.5 -u forend -p Klmcargo2 --shares
+
+SMB         172.16.5.5      445    ACADEMY-EA-DC01  [*] Windows 10.0 Build 17763 x64 (name:ACADEMY-EA-DC01) (domain:INLANEFREIGHT.LOCAL) (signing:True) (SMBv1:False)
+SMB         172.16.5.5      445    ACADEMY-EA-DC01  [+] INLANEFREIGHT.LOCAL\forend:Klmcargo2
+SMB         172.16.5.5      445    ACADEMY-EA-DC01  [+] Enumerated shares
+SMB         172.16.5.5      445    ACADEMY-EA-DC01  Share             Permissions     Remark
+SMB         172.16.5.5      445    ACADEMY-EA-DC01  -----             -----------     ------
+SMB         172.16.5.5      445    ACADEMY-EA-DC01  ADMIN$                            Remote Admin
+SMB         172.16.5.5      445    ACADEMY-EA-DC01  C$                                Default share
+SMB         172.16.5.5      445    ACADEMY-EA-DC01  Department Shares READ
+SMB         172.16.5.5      445    ACADEMY-EA-DC01  IPC$              READ            Remote
+```
+#### Spider_plus
+
+We see several shares available to us with `READ` access. The `Department Shares`, `User Shares`, and `ZZZ_archive` shares would be worth digging into further as they may contain sensitive data such as passwords or PII. Next, we can dig into the shares and spider each directory looking for files. The module `spider_plus` will dig through each readable share on the host and list all readable files. Let's give it a try.
+
+```shell
+sudo crackmapexec smb 172.16.5.5 -u forend -p Klmcargo2 -M spider_plus --share 'Department Shares'
+
+SMB         172.16.5.5      445    ACADEMY-EA-DC01  [*] Windows 10.0 Build 17763 x64 (name:ACADEMY-EA-DC01) (domain:INLANEFREIGHT.LOCAL) (signing:True) (SMBv1:False)
+SMB         172.16.5.5      445    ACADEMY-EA-DC01  [+] INLANEFREIGHT.LOCAL\forend:Klmcargo2
+SPIDER_P... 172.16.5.5      445    ACADEMY-EA-DC01  [*] Started spidering plus with option:
+SPIDER_P... 172.16.5.5      445    ACADEMY-EA-DC01  [*]        DIR: ['print$']
+SPIDER_P... 172.16.5.5      445    ACADEMY-EA-DC01  [*]        EXT: ['ico', 'lnk']
+SPIDER_P... 172.16.5.5      445    ACADEMY-EA-DC01  [*]       SIZE: 51200
+SPIDER_P... 172.16.5.5      445    ACADEMY-EA-DC01  [*]     OUTPUT: /tmp/cme_spider_plus
+```
+
+In the above command, we ran the spider against the `Department Shares`. When completed, CME writes the results to a JSON file located at `/tmp/cme_spider_plus/<ip of host>`
+## SMBMap
+
+SMBMap is great for enumerating SMB shares from a Linux attack host. It can be used to gather a listing of shares, permissions, and share contents if accessible. Once access is obtained, it can be used to download and upload files and execute remote commands.
+
+Like CME, we can use SMBMap and a set of domain user credentials to check for accessible shares on remote systems. As with other tools, we can type the command `smbmap` `-h` to view the tool usage menu. Aside from listing shares, we can use SMBMap to recursively list directories, list the contents of a directory, search file contents, and more. This can be especially useful when pillaging shares for useful information.
+
+#### SMBMap To Check Access
+
+```shell
+smbmap -u forend -p Klmcargo2 -d INLANEFREIGHT.LOCAL -H 172.16.5.5
+
+[+] IP: 172.16.5.5:445	Name: inlanefreight.local
+        Disk                                                    Permissions     Comment
+        ----                                                    -----------     -------
+        ADMIN$                                                  NO ACCESS       Remote Admin
+        C$                                                      NO ACCESS       Default share
+        Department Shares                                       READ ONLY
+        IPC$                                                    READ ONLY       Remote IPC
+        NETLOGON                                                READ ONLY       Logon server share
+        SYSVOL                                                  READ ONLY       Logon server share
+        User Shares                                             READ ONLY
+        ZZZ_archive                                             READ ONLY
+```
+
