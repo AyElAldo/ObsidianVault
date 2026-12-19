@@ -1113,4 +1113,149 @@ smbmap -u forend -p Klmcargo2 -d INLANEFREIGHT.LOCAL -H 172.16.5.5
         User Shares                                             READ ONLY
         ZZZ_archive                                             READ ONLY
 ```
+#### Recursive List Of All Directories
 
+```shell
+smbmap -u forend -p Klmcargo2 -d INLANEFREIGHT.LOCAL -H 172.16.5.5 -R 'Department Shares' --dir-only
+
+[+] IP: 172.16.5.5:445	Name: inlanefreight.local
+        Disk                                                    Permissions     Comment
+        ----                                                    -----------     -------
+        Department Shares                                       READ ONLY
+        .\Department Shares\*
+        dr--r--r--                0 Thu Mar 31 15:34:29 2022    .
+        dr--r--r--                0 Thu Mar 31 15:34:29 2022    ..
+        dr--r--r--                0 Thu Mar 31 15:14:48 2022    Accounting
+        dr--r--r--                0 Thu Mar 31 15:14:39 2022    Executives
+        dr--r--r--                0 Thu Mar 31 15:14:57 2022    Finance
+        dr--r--r--                0 Thu Mar 31 15:15:04 2022    HR
+        dr--r--r--                0 Thu Mar 31 15:15:21 2022    IT
+        dr--r--r--                0 Thu Mar 31 15:15:29 2022    Legal
+        dr--r--r--                0 Thu Mar 31 15:15:37 2022    Marketing
+        dr--r--r--                0 Thu Mar 31 15:15:47 2022    Operations
+        dr--r--r--                0 Thu Mar 31 15:16:10 2022    R&D
+        dr--r--r--                0 Thu Mar 31 15:16:18 2022    Temp
+        dr--r--r--                0 Thu Mar 31 15:16:18 2022    Warehouse
+```
+
+## rpcclient
+
+[rpcclient](https://www.samba.org/samba/docs/current/man-html/rpcclient.1.html) is a handy tool created for use with the Samba protocol and to provide extra functionality via MS-RPC. It can enumerate, add, change, and even remove objects from AD.
+
+```shell
+rpcclient -U "" -N 172.16.5.5
+```
+#### rpcclient Enumeration
+
+While looking at users in rpcclient, you may notice a field called `rid:` beside each user. A [Relative Identifier (RID)](https://docs.microsoft.com/en-us/windows/security/identity-protection/access-control/security-identifiers) is a unique identifier (represented in hexadecimal format) utilized by Windows to track and identify objects. To explain how this fits in, let's look at the examples below:
+- The [SID](https://docs.microsoft.com/en-us/windows/security/identity-protection/access-control/security-identifiers) for the INLANEFREIGHT.LOCAL domain is: `S-1-5-21-3842939050-3880317879-2865463114`.
+- When an object is created within a domain, the number above (SID) will be combined with a RID to make a unique value used to represent the object.
+- So the domain user `htb-student` with a RID:0x457 Hex 0x457 would = decimal `1111`, will have a full user SID of: `S-1-5-21-3842939050-3880317879-2865463114-1111`.
+- This is unique to the `htb-student` object in the INLANEFREIGHT.LOCAL domain and you will never see this paired value tied to another object in this domain or any other.
+
+>[!Important]
+>**Lo más importante de esta sección:** hay RIDs que son **siempre iguales en cualquier Windows**. El caso clave es el Administrador integrado del dominio: siempre tiene `RID 0x1f4`, que en decimal es **500**. Esto es oro para un atacante, porque no importa cómo hayan renombrado la cuenta de administrador, si encuentras el RID 500 **sabes que es el admin real** del dominio. Lo mismo aplica a `guest` (501) y `krbtgt` (502).
+
+### Por qué esto importa en tu flujo
+
+`rpcclient` te da una vía de enumeración **que no depende de los shares**. Con solo acceso autenticado (o incluso sesión nula en dominios mal configurados) a través de IPC$/RPC puedes:
+
+1. Sacar la lista completa de usuarios (`enumdomusers`) → material para spraying o Kerberoasting.
+2. Identificar cuentas valiosas por su RID (el 500 real, cuentas `_adm`).
+3. Revisar el estado de cada cuenta (`queryuser`) antes de atacarla, para no bloquearla.
+#### RPCClient User Enumeration By RID
+
+```shell
+rpcclient $> queryuser 0x457
+```
+#### Enumdomusers
+
+```shell
+rpcclient $> enumdomusers
+
+user:[administrator] rid:[0x1f4]
+user:[guest]         rid:[0x1f5]
+user:[krbtgt]        rid:[0x1f6]
+user:[lab_adm]       rid:[0x3e9]
+user:[htb-student]   rid:[0x457]
+user:[avazquez]      rid:[0x458]
+user:[pfalcon]       rid:[0x459]
+user:[fanthony]      rid:[0x45a]
+user:[wdillard]      rid:[0x45b]
+user:[lbradford]     rid:[0x45c]
+user:[sgage]         rid:[0x45d]
+user:[asanchez]      rid:[0x45e]
+user:[dbranch]       rid:[0x45f]
+user:[ccruz]         rid:[0x460]
+user:[njohnson]      rid:[0x461]
+user:[mholliday]     rid:[0x462]
+```
+## Impacket Toolkit
+
+Impacket is a versatile toolkit that provides us with many different ways to enumerate, interact, and exploit Windows protocols and find the information we need using Python. The tool is actively maintained and has many contributors, especially when new attack techniques arise. We could perform many other actions with Impacket, but we will only highlight a few in this section; [wmiexec.py](https://github.com/SecureAuthCorp/impacket/blob/master/examples/wmiexec.py) and [psexec.py](https://github.com/SecureAuthCorp/impacket/blob/master/examples/psexec.py). Earlier in the poisoning section, we grabbed a hash for the user `wley` with `Responder` and cracked it to obtain the password `transporter@4`. We will see in the next section that this user is a local admin on the `ACADEMY-EA-FILE` host. We will utilize the credentials for the next few actions.
+#### Using psexec.py
+
+To connect to a host with psexec.py, we need credentials for a user with local administrator privileges.
+
+```shell
+psexec.py inlanefreight.local/wley:'transporter@4'@172.16.5.125
+```
+
+>[!Important]
+>The credentials must have admin privilegies
+#### Using wmiexec.py
+
+En lugar de crear un servicio como psexec, `wmiexec.py` abusa de WMI para lanzar los comandos. Por debajo, igual que lo demás, viaja sobre RPC a través de IPC$.
+### Las diferencias clave frente a psexec.py
+
+1. **Shell semi-interactiva.** Esto es importante y a veces confunde: no es una shell "real" persistente. Cada comando que escribes abre una ejecución nueva, corre el comando y recoge la salida. En la práctica se siente como una shell, pero por dentro son ejecuciones independientes. Consecuencia práctica: cosas que dependen de mantener estado entre comandos (como `cd` de forma persistente, o lanzar un proceso interactivo) se comportan raro.
+2. **No deja archivos ni ejecutables en el host.** A diferencia de psexec, que subía un binario aleatorio al `ADMIN$`, wmiexec **no escribe nada en disco** en el objetivo. Esto elimina uno de los artefactos forenses más fáciles de detectar.
+3. **Genera menos logs.** Al no crear un servicio, no dispara el evento 7045 (creación de servicio) que delataba a psexec. Deja un rastro más tenue.
+4. **Corre como el usuario admin local con el que te conectaste, NO como SYSTEM.** Este es el punto más sutil y el de mayor valor para evadir detección. psexec te daba SYSTEM, lo cual es potente pero también llamativo: ver a la cuenta SYSTEM ejecutando `whoami`, `net user`, etc., es una señal de alarma clásica para un analista. Con wmiexec, los comandos aparecen ejecutados por una cuenta de usuario normal (ej. `forend`), que **se parece mucho más a actividad administrativa legítima**. Para alguien cazando una intrusión, eso pasa más desapercibido.
+```shell
+wmiexec.py inlanefreight.local/wley:'transporter@4'@172.16.5.5
+```
+## Windapsearch
+
+[Windapsearch](https://github.com/ropnop/windapsearch) is another handy Python script we can use to enumerate users, groups, and computers from a Windows domain by utilizing LDAP queries. It is present in our attack host's /opt/windapsearch/ directory.### La diferencia frente a lo que ya usaste
+
+Hasta ahora enumeraste por dos vías: RPC (con `rpcclient` y `enumdomusers`) y SMB (shares con CME/smbmap). `windapsearch` usa una **tercera vía: LDAP**, que es el protocolo propio de directorios sobre el que se construye Active Directory. Es el mismo protocolo que `DomainPasswordSpray` usaba por debajo para armar su lista de 2940 usuarios, pero aquí lo consultas tú directamente y de forma más dirigida.
+
+¿Por qué tener varias vías? Porque los permisos y las defensas varían. A veces RPC está restringido pero LDAP responde, o al revés. LDAP además te deja hacer consultas **más ricas y filtradas** que `enumdomusers`, que solo escupe la lista plana.
+### Sintaxis y módulos útiles
+
+```shell
+python3 windapsearch.py --dc-ip 172.16.5.5 -u forend@inlanefreight.local -p Klmcargo2 -U
+```
+- `--dc-ip 172.16.5.5` → IP del Domain Controller al que se consulta por LDAP.
+- `-u forend@inlanefreight.local -p Klmcargo2` → credenciales. LDAP autenticado te da mucha más visibilidad que una consulta anónima.
+- `-U` → módulo que lista **todos los usuarios** (equivalente LDAP a `enumdomusers`).
+#### Windapsearch - Domain Admins
+
+```shell
+python3 windapsearch.py --dc-ip 172.16.5.5 -u forend@inlanefreight.local -p Klmcargo2 --da
+```
+#### Windapsearch - Privileged Users
+
+```shell
+python3 windapsearch.py --dc-ip 172.16.5.5 -u forend@inlanefreight.local -p Klmcargo2 -PU
+```
+## Bloodhound
+
+Es una de las herramientas de mayor impacto jamás publicadas para auditar la seguridad de Active Directory. La idea central: en un dominio real hay **cantidades enormes de datos** (usuarios, grupos, permisos, sesiones) que a mano tardarías días en cruzar. BloodHound toma todo eso y lo convierte en un **grafo visual de "rutas de ataque"** (attack paths).
+
+La clave es que usa **teoría de grafos**. En vez de ver listas sueltas, ves **relaciones**: "este usuario es admin local de este equipo", "en ese equipo hay una sesión de un Domain Admin", "por lo tanto, si comprometo al primer usuario, puedo saltar hasta Domain Admin".
+### Las dos partes del sistema
+
+El texto aclara que BloodHound son **dos componentes separados**:
+
+1. **El colector (ingestor):** el que va al dominio y recolecta los datos. Hay dos versiones:
+    
+    - **SharpHound**, escrito en C#, para correr **desde un Windows** ya comprometido.
+    - **BloodHound.py**, para correr **desde tu host de ataque Linux** con credenciales de dominio. Esta es la que usarás en esta sección, porque estás operando desde Kali/Linux, no desde una máquina Windows interna.
+    
+    El colector produce **archivos JSON** con todo lo recopilado.
+    
+2. **La GUI de BloodHound:** la aplicación gráfica donde **subes esos JSON** y exploras el grafo. Ahí corres consultas.
+
+El flujo es: `BloodHound.py (recolecta) → archivos JSON → GUI (los cargas y visualizas)`.
