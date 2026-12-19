@@ -1259,3 +1259,88 @@ El texto aclara que BloodHound son **dos componentes separados**:
 2. **La GUI de BloodHound:** la aplicación gráfica donde **subes esos JSON** y exploras el grafo. Ahí corres consultas.
 
 El flujo es: `BloodHound.py (recolecta) → archivos JSON → GUI (los cargas y visualizas)`.
+#### BloodHound.py Options
+
+Running `bloodhound-python -h` from our Linux attack host will show us the options available.
+
+```shell
+bloodhound-python -h
+
+usage: bloodhound-python [-h] [-c COLLECTIONMETHOD] [-u USERNAME]
+                         [-p PASSWORD] [-k] [--hashes HASHES] [-ns NAMESERVER]
+                         [--dns-tcp] [--dns-timeout DNS_TIMEOUT] [-d DOMAIN]
+                         [-dc HOST] [-gc HOST] [-w WORKERS] [-v]
+                         [--disable-pooling] [--disable-autogc] [--zip]
+
+Python based ingestor for BloodHound
+For help or reporting issues, visit https://github.com/Fox-IT/BloodHound.py
+
+optional arguments:
+  -h, --help            show this help message and exit
+  -c COLLECTIONMETHOD, --collectionmethod COLLECTIONMETHOD
+                        Which information to collect. Supported: Group,
+                        LocalAdmin, Session, Trusts, Default (all previous),
+                        DCOnly (no computer connections), DCOM, RDP, PSRemote,
+                        LoggedOn, ObjectProps, ACL, All (all except LoggedOn).
+                        You can specify more than one by separating them with
+                        a comma. (default: Default)
+  -u USERNAME, --username USERNAME
+                        Username. Format: username[@domain]; If the domain is
+                        unspecified, the current domain is used.
+  -p PASSWORD, --password PASSWORD
+                        Password
+```
+#### Executing BloodHound.py
+
+```shell
+sudo bloodhound-python -u 'forend' -p 'Klmcargo2' -ns 172.16.5.5 -d inlanefreight.local -c all
+```
+#### Viewing the Results
+
+```shell
+20220307163102_computers.json 20220307163102_domains.json 20220307163102_groups.json 20220307163102_users.json
+```
+### Paso 1: arrancar neo4j
+
+```
+sudo neo4j start
+```
+
+Esto conecta con lo que vimos antes: Cypher es el lenguaje de consultas **de neo4j**. Por eso BloodHound usa Cypher: hereda el lenguaje de la base de datos que tiene debajo.
+### Paso 2: abrir la GUI
+
+```
+bloodhound
+```
+
+Once all of the above is done, we should have the BloodHound GUI tool loaded with a blank slate. Now we need to upload the data. We can either upload each JSON file one by one or zip them first with a command such as `zip -r ilfreight_bh.zip *.json` and upload the Zip file. We do this by clicking the `Upload Data` button on the right side of the window (green arrow). When the file browser window pops up to select a file, choose the zip file (or each JSON file) (red arrow) and hit `Open`.
+### Paso 3: Comprimir en ZIP
+
+```shell
+zip -r ilfreight_bh.zip *.json
+```
+### Paso 4: Subir a la GUI
+
+#### Uploading the Zip File
+
+![BloodHound interface showing database info and file selection for 'BloodHound.zip' in Downloads folder.](https://cdn.services-k8s.prod.aws.htb.systems/content/modules/143/bh-injest.png)
+
+Now that the data is loaded, we can use the Analysis tab to run queries against the database. These queries can be custom and specific to what you decide using [custom Cypher queries](https://hausec.com/2019/09/09/bloodhound-cypher-cheatsheet/).
+### El flujo completo hasta aquí
+
+```
+bloodhound-python (recolecta del dominio)  →  JSON/zip
+sudo neo4j start                           →  levanta la base de grafos
+bloodhound (GUI)                           →  te conectas a neo4j
+arrastras el zip a la GUI                  →  se cargan los nodos y relaciones
+corres consultas (pre-hechas o Cypher)     →  ves las attack paths
+```
+
+![BloodHound interface displaying pre-built analytics queries and a graph of Active Directory relationships.](https://cdn.services-k8s.prod.aws.htb.systems/content/modules/143/bh-analysis.png)
+
+The query chosen to produce the map above was `Find Shortest Paths To Domain Admins`.
+
+1. **Database Info:** después de subir los datos, esta pestaña te da el **resumen numérico** de lo recolectado: cuántos usuarios, equipos, grupos, sesiones, etc. Sirve para verificar que la recolección salió completa. Si ves 0 sesiones, por ejemplo, sabes que algo falló o que el dominio restringió `NetSessionEnum` (lo que comentamos antes).
+2. **Node Info (buscando un nodo como `Domain Users`):** cuando haces clic en un nodo, esta pestaña te muestra **todo lo que BloodHound sabe de ese objeto**. Para un grupo como `Domain Users` verías: cuántos miembros tiene, de qué es miembro, en qué equipos tiene acceso, qué permisos (ACLs) posee sobre otros objetos, etc. Es la vista de detalle de un solo objeto, lo opuesto al grafo global. Buscar `Domain Users` es un ejercicio clásico porque **casi toda cuenta pertenece a ese grupo**, así que si `Domain Users` tiene algún permiso peligroso, afecta a todos (un hallazgo muy común y grave).
+3. **Analysis (consultas pre-construidas):** son los botones listos que mencionamos. El texto resalta que muchas son **muy potentes y encuentran vías de domain takeover rápido**. Ejemplos típicos: "Find Principals with DCSync Rights", "Shortest Paths to Unconstrained Delegation Systems", "Find Kerberoastable Accounts". Son atajos a los ataques más conocidos de AD, sin que tengas que escribir la consulta.
+4. **Raw Query + Cypher:** la caja al fondo de la pantalla donde pegas **consultas Cypher personalizadas**. Aquí es donde pasas de "usar lo pre-hecho" a "preguntar lo que tú quieras". El texto sugiere copiar consultas interesantes del cheatsheet de Cypher, pegarlas y presionar enter. Esto conecta directo con tu idea de crear tus propias herramientas: Cypher es tu lenguaje para definir lógica de búsqueda a medida sobre el grafo.
