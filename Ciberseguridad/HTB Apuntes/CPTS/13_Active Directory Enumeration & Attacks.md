@@ -1212,6 +1212,7 @@ En lugar de crear un servicio como psexec, `wmiexec.py` abusa de WMI para lanzar
 2. **No deja archivos ni ejecutables en el host.** A diferencia de psexec, que subía un binario aleatorio al `ADMIN$`, wmiexec **no escribe nada en disco** en el objetivo. Esto elimina uno de los artefactos forenses más fáciles de detectar.
 3. **Genera menos logs.** Al no crear un servicio, no dispara el evento 7045 (creación de servicio) que delataba a psexec. Deja un rastro más tenue.
 4. **Corre como el usuario admin local con el que te conectaste, NO como SYSTEM.** Este es el punto más sutil y el de mayor valor para evadir detección. psexec te daba SYSTEM, lo cual es potente pero también llamativo: ver a la cuenta SYSTEM ejecutando `whoami`, `net user`, etc., es una señal de alarma clásica para un analista. Con wmiexec, los comandos aparecen ejecutados por una cuenta de usuario normal (ej. `forend`), que **se parece mucho más a actividad administrativa legítima**. Para alguien cazando una intrusión, eso pasa más desapercibido.
+
 ```shell
 wmiexec.py inlanefreight.local/wley:'transporter@4'@172.16.5.5
 ```
@@ -1227,6 +1228,7 @@ Hasta ahora enumeraste por dos vías: RPC (con `rpcclient` y `enumdomusers`) y S
 ```shell
 python3 windapsearch.py --dc-ip 172.16.5.5 -u forend@inlanefreight.local -p Klmcargo2 -U
 ```
+
 - `--dc-ip 172.16.5.5` → IP del Domain Controller al que se consulta por LDAP.
 - `-u forend@inlanefreight.local -p Klmcargo2` → credenciales. LDAP autenticado te da mucha más visibilidad que una consulta anónima.
 - `-U` → módulo que lista **todos los usuarios** (equivalente LDAP a `enumdomusers`).
@@ -1344,3 +1346,169 @@ The query chosen to produce the map above was `Find Shortest Paths To Domain Adm
 2. **Node Info (buscando un nodo como `Domain Users`):** cuando haces clic en un nodo, esta pestaña te muestra **todo lo que BloodHound sabe de ese objeto**. Para un grupo como `Domain Users` verías: cuántos miembros tiene, de qué es miembro, en qué equipos tiene acceso, qué permisos (ACLs) posee sobre otros objetos, etc. Es la vista de detalle de un solo objeto, lo opuesto al grafo global. Buscar `Domain Users` es un ejercicio clásico porque **casi toda cuenta pertenece a ese grupo**, así que si `Domain Users` tiene algún permiso peligroso, afecta a todos (un hallazgo muy común y grave).
 3. **Analysis (consultas pre-construidas):** son los botones listos que mencionamos. El texto resalta que muchas son **muy potentes y encuentran vías de domain takeover rápido**. Ejemplos típicos: "Find Principals with DCSync Rights", "Shortest Paths to Unconstrained Delegation Systems", "Find Kerberoastable Accounts". Son atajos a los ataques más conocidos de AD, sin que tengas que escribir la consulta.
 4. **Raw Query + Cypher:** la caja al fondo de la pantalla donde pegas **consultas Cypher personalizadas**. Aquí es donde pasas de "usar lo pre-hecho" a "preguntar lo que tú quieras". El texto sugiere copiar consultas interesantes del cheatsheet de Cypher, pegarlas y presionar enter. Esto conecta directo con tu idea de crear tus propias herramientas: Cypher es tu lenguaje para definir lógica de búsqueda a medida sobre el grafo.
+## Exercise
+### What AD User has a RID equal to Decimal 1170?
+
+```sgell
+user:[mhicks] rid:[0x491]
+user:[mmorgan] rid:[0x492] <-- Decimal 1170
+user:[dclick] rid:[0x493]
+```
+### What is the membercount: of the "Interns" group?
+
+```shell
+rpcclient $> enumdomgroups
+
+group:[Interns] rid:[0xff0]
+
+## THROUGHT HELP COMMAND I FOUND
+queryusergroups		Query user groups
+queryuseraliases		Query user aliases
+querygroupmem		Query group membership
+
+```
+# Credentialed Enumeration - from Windows
+## TTPs
+
+The first tool we will explore is the [ActiveDirectory PowerShell module](https://docs.microsoft.com/en-us/powershell/module/activedirectory/?view=windowsserver2022-ps). When landing on a Windows host in the domain, especially one an admin uses, there is a chance you will find valuable tools and scripts on the host.
+#### 1. Get-ADDomain — info del dominio
+
+Ya corriste esto. Lo más valioso de la salida:
+
+- **DomainSID: `S-1-5-21-3842939050-3880317879-2865463114`** → el mismo prefijo que combinabas con los RIDs.
+- **ChildDomains: `LOGISTICS.INLANEFREIGHT.LOCAL`** → ¡hay un **dominio hijo**! Esto es importantísimo, porque las relaciones padre-hijo son una vía clásica de escalada entre dominios.
+- **DomainMode: `Windows2016Domain`** → el nivel funcional, que te dice qué ataques y características están disponibles.
+- **PDCEmulator / RIDMaster / InfrastructureMaster: `ACADEMY-EA-DC01`** → los roles FSMO, que te identifican **cuál es el DC principal**.
+
+#### 2. Get-ADUser filtrando por SPN — caza de Kerberoasting
+
+```powershell
+Get-ADUser -Filter {ServicePrincipalName -ne "$null"} -Properties ServicePrincipalName
+```
+
+- `-Filter {ServicePrincipalName -ne "$null"}` → trae **solo las cuentas que tienen un SPN (Service Principal Name) asignado**.
+- `-Properties ServicePrincipalName` → le dice que incluya esa propiedad en la salida (por defecto Get-ADUser no la muestra).
+
+**Por qué importa:** las cuentas con SPN son **cuentas de servicio**, y son vulnerables a **Kerberoasting**, un ataque donde pides un ticket Kerberos de esa cuenta y lo crackeas offline para sacar su contraseña. El texto dice que lo cubrirá a fondo después. Los resultados (`adfs`, `backupagent`) son justamente cuentas de servicio: objetivos de primera.
+
+Fíjate en `backupagent` aquí, porque vuelve a aparecer más abajo.
+
+#### 3. Get-ADTrust -Filter * — relaciones de confianza
+
+```powershell
+Get-ADTrust -Filter *
+```
+
+Lista las **relaciones de confianza (trusts)** del dominio. De la salida, lo que debes leer en cada trust:
+
+- **Direction: `BiDirectional`** → la confianza va en ambos sentidos (los dos dominios confían entre sí).
+- **IntraForest: `True`** (para LOGISTICS) → es un trust **dentro del mismo bosque** (el dominio hijo).
+- **ForestTransitive: `True`** (para FREIGHTLOGISTICS.LOCAL) → es un trust con **otro bosque** distinto.
+
+**Por qué importa:** los trusts son autopistas entre dominios. El texto lo dice: esto sirve para después **abusar de la relación hijo→padre** (escalar de LOGISTICS a INLANEFREIGHT) y **atacar a través de trusts entre bosques** (saltar a FREIGHTLOGISTICS). Acabas de descubrir que hay tres dominios en juego, no uno.
+
+Un dato técnico útil: `UsesRC4Encryption` y `UsesAESKeys` te dicen qué cifrado Kerberos usa el trust, lo que afecta a ciertos ataques.
+
+#### 4. Get-ADGroup — enumerar grupos
+
+powershell
+
+```powershell
+Get-ADGroup -Filter * | select name
+```
+
+- `-Filter *` → todos los grupos.
+- `| select name` → el pipe pasa el resultado a `select`, que se queda **solo con la columna `name`**, para una lista limpia en vez del volcado completo de cada grupo.
+
+En la lista salen los grupos de alto valor que siempre buscas: **Domain Admins, Enterprise Admins, Schema Admins, Backup Operators, Hyper-V Administrators**. Cada uno de esos es una vía a comprometer el dominio.
+
+#### 5. Get-ADGroup -Identity — detalle de un grupo
+
+powershell
+
+```powershell
+Get-ADGroup -Identity "Backup Operators"
+```
+
+Tomas un nombre interesante de la lista anterior y lo consultas a fondo. Lo clave de la salida:
+
+- **SID: `S-1-5-32-551`** → ese `S-1-5-32-...` es un **grupo integrado (builtin)** con un RID well-known. 551 es siempre Backup Operators, en cualquier Windows.
+- **GroupScope: `DomainLocal`** → el alcance del grupo.
+
+Por qué Backup Operators importa tanto: sus miembros pueden **leer y escribir cualquier archivo** del sistema (para respaldos), lo que incluye los archivos de la base de datos de AD. De ahí que el texto diga que comprometer una cuenta de ese grupo puede llevarte a **tomar el dominio entero**.
+
+#### 6. Get-ADGroupMember — miembros de un grupo
+
+powershell
+
+```powershell
+Get-ADGroupMember -Identity "Backup Operators"
+```
+
+Te dice **quién pertenece** al grupo. Resultado: `backupagent`.
+## PowerView
+
+[PowerView](https://github.com/PowerShellMafia/PowerSploit/tree/master/Recon) is a tool written in PowerShell to help us gain situational awareness within an AD environment. Much like BloodHound, it provides a way to identify where users are logged in on a network, enumerate domain information such as users, computers, groups, ACLS, trusts, hunt for file shares and passwords, perform Kerberoasting, and more. It is a highly versatile tool that can provide us with great insight into the security posture of our client's domain.
+
+|**Command**|**Description**|
+|---|---|
+|`Export-PowerViewCSV`|Append results to a CSV file|
+|`ConvertTo-SID`|Convert a User or group name to its SID value|
+|`Get-DomainSPNTicket`|Requests the Kerberos ticket for a specified Service Principal Name (SPN) account|
+|**Domain/LDAP Functions:**||
+|`Get-Domain`|Will return the AD object for the current (or specified) domain|
+|`Get-DomainController`|Return a list of the Domain Controllers for the specified domain|
+|`Get-DomainUser`|Will return all users or specific user objects in AD|
+|`Get-DomainComputer`|Will return all computers or specific computer objects in AD|
+|`Get-DomainGroup`|Will return all groups or specific group objects in AD|
+|`Get-DomainOU`|Search for all or specific OU objects in AD|
+|`Find-InterestingDomainAcl`|Finds object ACLs in the domain with modification rights set to non-built in objects|
+|`Get-DomainGroupMember`|Will return the members of a specific domain group|
+|`Get-DomainFileServer`|Returns a list of servers likely functioning as file servers|
+|`Get-DomainDFSShare`|Returns a list of all distributed file systems for the current (or specified) domain|
+|**GPO Functions:**||
+|`Get-DomainGPO`|Will return all GPOs or specific GPO objects in AD|
+|`Get-DomainPolicy`|Returns the default domain policy or the domain controller policy for the current domain|
+|**Computer Enumeration Functions:**||
+|`Get-NetLocalGroup`|Enumerates local groups on the local or a remote machine|
+|`Get-NetLocalGroupMember`|Enumerates members of a specific local group|
+|`Get-NetShare`|Returns open shares on the local (or a remote) machine|
+|`Get-NetSession`|Will return session information for the local (or a remote) machine|
+|`Test-AdminAccess`|Tests if the current user has administrative access to the local (or a remote) machine|
+|**Threaded 'Meta'-Functions:**||
+|`Find-DomainUserLocation`|Finds machines where specific users are logged in|
+|`Find-DomainShare`|Finds reachable shares on domain machines|
+|`Find-InterestingDomainShareFile`|Searches for files matching specific criteria on readable shares in the domain|
+|`Find-LocalAdminAccess`|Find machines on the local domain where the current user has local administrator access|
+|**Domain Trust Functions:**||
+|`Get-DomainTrust`|Returns domain trusts for the current domain or a specified domain|
+|`Get-ForestTrust`|Returns all forest trusts for the current forest or a specified forest|
+|`Get-DomainForeignUser`|Enumerates users who are in groups outside of the user's domain|
+|`Get-DomainForeignGroupMember`|Enumerates groups with users outside of the group's domain and returns each foreign member|
+|`Get-DomainTrustMapping`|Will enumerate all trusts for the current domain and any others seen.|
+First up is the [Get-DomainUser](https://powersploit.readthedocs.io/en/latest/Recon/Get-DomainUser/) function. This will provide us with information on all users or specific users we specify. Below we will use it to grab information about a specific user, `mmorgan`.
+#### Domain User Information
+
+```powershell
+cd C:\Tools\ 
+Import-Module .\PowerView.ps1 PS C:\htb> Get-DomainUser -Identity mmorgan -Domain inlanefreight.local | Select-Object -Property name,samaccountname,description,memberof,whencreated,pwdlastset,lastlogontimestamp,accountexpires,admincount,userprincipalname,serviceprincipalname,useraccountcontrol
+```
+#### Recursive Group Membership
+
+```shell
+Get-DomainGroupMember -Identity "Domain Admins" -Recurse
+```
+#### Trust Enumeration
+
+```powershell
+Get-DomainTrustMapping
+```
+#### Testing for Local Admin Access
+
+```powershell
+Test-AdminAccess -ComputerName ACADEMY-EA-MS01 
+
+ComputerName IsAdmin 
+------------ ------- 
+ACADEMY-EA-MS01 True
+```
